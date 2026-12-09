@@ -34,7 +34,9 @@ Thumbs.db
 *.log
 
 # Environment (keep .env.example, ignore actual .env with secrets)
-# backend/.env  # uncomment if .env contains secrets
+backend/.env
+backend/*.db
+backend/*.db-journal
 
 # Node.js
 node_modules/
@@ -50,6 +52,7 @@ template_wechat.jpg
 
 # PaddleOCR model cache
 .paddlex/
+**/.cache/
 
 # Coverage
 htmlcov/

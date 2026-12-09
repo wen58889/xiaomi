@@ -1,16 +1,18 @@
 import asyncio
 import logging
 import aiohttp
-from io import BytesIO
-from PIL import Image
+import cv2
+import numpy as np
 from app.config import get_settings
 from app.services.moonraker_client import _get_shared_session
 
 logger = logging.getLogger(__name__)
 
-TIMEOUT_SECONDS = 8
-MAX_RETRIES = 3
-RETRY_DELAY = 0.5
+SNAPSHOT_SERVICE_PORT = 8081   # N1 常驻采集服务(n1_capture_service)快照端口
+SNAPSHOT_TIMEOUT = 1.5         # 8081/snapshot 短超时：未部署则快速回退 go2rtc
+TIMEOUT_SECONDS = 3.5          # go2rtc 单次请求超时
+MAX_RETRIES = 2                # go2rtc 重试次数（离线设备总耗时 <10s）
+RETRY_DELAY = 0.3
 EXPECTED_WIDTH = 1280
 EXPECTED_HEIGHT = 720
 
@@ -67,7 +69,7 @@ async def _get_camera_stream(device_ip: str, port: int) -> str:
     try:
         async with session.get(
             f"http://{device_ip}:{port}/api/streams",
-            timeout=aiohttp.ClientTimeout(total=2),
+            timeout=aiohttp.ClientTimeout(total=1),
         ) as resp:
             if resp.status == 200:
                 data = await resp.json()
@@ -85,7 +87,56 @@ async def _get_camera_stream(device_ip: str, port: int) -> str:
     return "camera0"
 
 
+async def _fetch_snapshot_service(device_ip: str) -> bytes | None:
+    """优先尝试 N1 常驻采集服务 8081/snapshot（毫秒级，零冷启动）。
+
+    未部署该服务的 N1（连接失败/超时）或无帧时返回 None，由调用方回退 go2rtc。
+    """
+    url = f"http://{device_ip}:{SNAPSHOT_SERVICE_PORT}/snapshot"
+    try:
+        session = await _get_shared_session()
+        async with session.get(
+            url, timeout=aiohttp.ClientTimeout(total=SNAPSHOT_TIMEOUT)
+        ) as resp:
+            if resp.status != 200:
+                return None
+            ct = resp.headers.get("Content-Type", "")
+            if "image" not in ct:
+                return None
+            data = await resp.read()
+            return data or None
+    except Exception:
+        return None
+
+
+def _process_image(data: bytes, device_ip: str) -> bytes:
+    """解码校验并旋转 90° 顺时针（摄像头横装，手机竖向）。用 OpenCV 加速。"""
+    try:
+        arr = np.frombuffer(data, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)  # BGR
+        if img is None:
+            raise ValueError("imdecode returned None")
+        h, w = img.shape[:2]
+        if w == EXPECTED_WIDTH and h == EXPECTED_HEIGHT:
+            img = cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)   # 顺时针 90°（摄像头横装，手机竖向）
+        else:
+            logger.warning("Screenshot %s unexpected size: %dx%d", device_ip, w, h)
+        ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+        if not ok:
+            raise ValueError("imencode failed")
+        return buf.tobytes()
+    except Exception as e:
+        raise ScreenshotError(f"Invalid image from {device_ip}: {e}") from e
+
+
 async def capture_screenshot(device_ip: str) -> bytes:
+    # 1) 优先 n1_capture_service:8081 快照（3~21ms，无 ffmpeg 冷启动）
+    snap = await _fetch_snapshot_service(device_ip)
+    if snap:
+        logger.info("[%s] Screenshot via n1_capture:8081, %d bytes", device_ip, len(snap))
+        return _process_image(snap, device_ip)
+
+    # 2) 回退 go2rtc frame.jpeg
     settings = get_settings()
     port = settings.device_camera_port
     stream_name = await _get_camera_stream(device_ip, port)
@@ -116,6 +167,11 @@ async def capture_screenshot(device_ip: str) -> bytes:
                         f"Unexpected Content-Type: {content_type}"
                     )
                 data = await resp.read()
+                if not data:
+                    # 200 但空帧（UVC 被占用/无帧）→ 立即失败，不做无谓重试
+                    raise ScreenshotError(
+                        f"go2rtc {device_ip} returned empty frame (camera occupied or no signal)"
+                    )
         except ScreenshotError:
             raise
         except (aiohttp.ClientError, TimeoutError, OSError) as e:
@@ -128,22 +184,7 @@ async def capture_screenshot(device_ip: str) -> bytes:
                 await asyncio.sleep(RETRY_DELAY)
             continue
 
-        # 解码验证并旋转 90° 顺时针（摄像头横装，手机竖向）
-        try:
-            img = Image.open(BytesIO(data))
-            w, h = img.size
-            if w == EXPECTED_WIDTH and h == EXPECTED_HEIGHT:
-                img = img.rotate(-90, expand=True)   # 顺时针 90°（摄像头横装，手机竖向）
-            else:
-                logger.warning("Screenshot %s unexpected size: %dx%d", device_ip, w, h)
-            buf = BytesIO()
-            img.save(buf, format="JPEG", quality=85)
-            data = buf.getvalue()
-        except Exception as e:
-            raise ScreenshotError(f"Invalid image from {device_ip}: {e}") from e
-
-        logger.info("[%s] Screenshot captured, %d bytes", device_ip, len(data))
-        return data
+        return _process_image(data, device_ip)
 
     raise ScreenshotError(
         f"go2rtc {device_ip} failed after {MAX_RETRIES} retries"

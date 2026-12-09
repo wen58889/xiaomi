@@ -91,6 +91,8 @@ export default function PhonePreview({ onCoordClick }: Props) {
             return fetchOnce()
           }
           addLog(`刷新图像失败: HTTP ${res.status}${res.status === 502 ? ' (go2rtc流未就绪，检查N1设备go2rtc服务)' : ''}`, 'error')
+          setImgSrc('')
+          setCurrentFrameSrc('')
           return
         }
         const blob = await res.blob()
@@ -108,6 +110,8 @@ export default function PhonePreview({ onCoordClick }: Props) {
         } else {
           addLog(`刷新图像失败: ${err}`, 'error')
         }
+        setImgSrc('')
+        setCurrentFrameSrc('')
       } finally {
         clearTimeout(timer)
         setFetchLoading(false)

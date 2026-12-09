@@ -29,7 +29,8 @@ const pages = [
 
 export default function ControlCenter() {
   const nav = useNavigate()
-  const devices = useDeviceStore((s) => s.devices)
+  const rawDevices = useDeviceStore((s) => s.devices)
+  const devices = Array.isArray(rawDevices) ? rawDevices : []
   const fetchDevices = useDeviceStore((s) => s.fetchDevices)
   const addLog = useLogStore((s) => s.addLog)
   const [nlpInput, setNlpInput] = useState('')

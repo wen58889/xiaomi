@@ -15,6 +15,7 @@
 #  11. NTP + logrotate配置
 #  12. 重启usb-watchdog (加载alert-push)
 #  13. 修复Fluidd WebSocket周期性断连 (ping_interval 10s→30s)
+#  14. 安装 n1_capture_service (8081 快照, 毫秒级出图)
 ################################################################################
 # 用法: bash fix_deployed_n1.sh [IP1] [IP2] ...
 # 示例: bash fix_deployed_n1.sh 192.168.5.101 192.168.5.105 192.168.5.106
@@ -395,6 +396,44 @@ else
     echo NO_FILE
 fi" &>/dev/null
     log "$IP: Fluidd WebSocket ping_interval已检查/修复"
+# ==================== 14. 安装 n1_capture_service (8081 常驻快照) ====================
+    log "$IP: [14/14] 安装 n1_capture_service (8081 常驻快照)..."
+    SRC_LOCAL="$(cd "$(dirname "$0")" && pwd)/../n1/n1_capture_service.py"
+    if [ ! -f "$SRC_LOCAL" ]; then
+        warn "$IP: 未找到 n1_capture_service.py 源文件, 跳过"
+    elif ! $SSH_CMD "test -e /dev/video1" &>/dev/null; then
+        warn "$IP: 无 /dev/video1 摄像头, 跳过 n1_capture (需现场接C270)"
+    else
+        $SSH_CMD "mkdir -p /opt/n1_capture" &>/dev/null
+        cat "$SRC_LOCAL" | $SSH_CMD "cat > /opt/n1_capture/n1_capture_service.py" &>/dev/null
+        $SSH_CMD "cat > /etc/systemd/system/n1-capture.service << 'SVCEOF'
+[Unit]
+Description=N1 UVC capture snapshot service (8081)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/n1_capture/n1_capture_service.py
+Environment=CAP_PORT=8081
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
+SVCEOF
+systemctl stop n1_capture 2>/dev/null || true
+systemctl disable n1_capture 2>/dev/null || true
+rm -f /etc/systemd/system/n1_capture.service
+systemctl daemon-reload
+systemctl enable --now n1-capture 2>/dev/null || true
+sleep 6" &>/dev/null
+        CAP_HTTP=$($SSH_CMD "curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:8081/snapshot 2>/dev/null || echo ERR" 2>/dev/null)
+        if [ "$CAP_HTTP" = "200" ]; then
+            log "$IP: n1_capture_service 已安装 (8081 HTTP=$CAP_HTTP) OK"
+        else
+            warn "$IP: n1_capture_service 已安装但无帧 (HTTP=$CAP_HTTP)"
+        fi
+    fi
 
     # ==================== 验证 ====================
     log "$IP: 验证修复结果..."
@@ -443,6 +482,7 @@ if [ $# -eq 0 ]; then
     echo "  11. NTP + logrotate配置"
     echo "  12. 重启usb-watchdog (加载alert-push)"
     echo "  13. 修复Fluidd WebSocket周期性断连 (ping_interval 10s→30s)"
+    echo "  14. 安装 n1_capture_service (8081 常驻快照, 毫秒级出图)"
     echo ""
     echo "前提: SSH root免密登录或sshpass已安装"
     exit 1

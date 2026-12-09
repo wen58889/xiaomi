@@ -1,14 +1,32 @@
 """PaddleOCR-based text recognition service.
 
 Singleton: model loaded once, reused for all requests.
-Optimized for Chinese mobile screen text recognition.
+Uses PP-OCRv6_medium models stored in project directory (offline, portable).
+Thread-safe: separate locks for init and inference.
 """
 from __future__ import annotations
 
 import logging
+import os
 import threading
 from dataclasses import dataclass
-from io import BytesIO
+from pathlib import Path
+
+# --- Set model cache to project directory BEFORE importing paddleocr ---
+_BACKEND_DIR = Path(__file__).resolve().parent.parent.parent  # phone-test/backend/
+_MODELS_DIR = _BACKEND_DIR / "models"
+os.environ.setdefault("PADDLE_PDX_CACHE_HOME", str(_MODELS_DIR))
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+# Disable connectivity check to avoid network delay on startup
+os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
+# i5-12450H: 4P+2E cores. Use 4 threads (P-cores only) to avoid E-core spin-wait.
+os.environ.setdefault("PADDLE_PDX_CPU_NUM_THREADS", "4")
+os.environ.setdefault("OMP_NUM_THREADS", "4")
+os.environ.setdefault("MKL_NUM_THREADS", "4")
+
+# Local model directories (offline, portable)
+_DET_MODEL_DIR = _MODELS_DIR / "official_models" / "PP-OCRv6_medium_det"
+_REC_MODEL_DIR = _MODELS_DIR / "official_models" / "PP-OCRv6_medium_rec"
 
 try:
     import cv2
@@ -34,46 +52,111 @@ class TextResult:
 
 
 class OCRService:
-    """Thread-safe PaddleOCR wrapper. Model loaded lazily on first call."""
+    """Thread-safe PaddleOCR wrapper with local PP-OCRv6_medium models.
+
+    - Init lock: protects singleton initialization.
+    - Inference lock: serializes PaddleOCR inference calls (NOT thread-safe).
+    - Warm-up: dummy image run after load to eliminate first-frame latency.
+    """
 
     _instance: OCRService | None = None
-    _lock = threading.Lock()
+    _init_lock = threading.Lock()
 
     def __new__(cls) -> OCRService:
         if cls._instance is None:
-            with cls._lock:
+            with cls._init_lock:
                 if cls._instance is None:
                     cls._instance = super().__new__(cls)
                     cls._instance._initialized = False
+                    cls._instance._infer_lock = threading.Lock()
         return cls._instance
+
+    @staticmethod
+    def _detect_device() -> tuple[str, dict]:
+        """Detect best available compute device.
+
+        Returns (device, extra_kwargs):
+          - GPU: ("gpu", {})
+          - CPU: ("cpu", {"enable_mkldnn": True, "cpu_threads": 4})
+        """
+        try:
+            import paddle
+            if paddle.is_compiled_with_cuda() and paddle.device.cuda.device_count() > 0:
+                return "gpu", {}
+            logger.info("CUDA not available, falling back to CPU")
+        except Exception as e:
+            logger.warning("GPU detection failed, using CPU: %s", e)
+        return "cpu", {"enable_mkldnn": True, "cpu_threads": 4}
 
     def _ensure_loaded(self) -> None:
         if self._initialized:
             return
-        with self._lock:
+        with self._init_lock:
             if self._initialized:
                 return
-            import os
-            os.environ.setdefault('KMP_DUPLICATE_LIB_OK', 'TRUE')
             try:
                 from paddleocr import PaddleOCR
-                self._ocr = PaddleOCR(
-                    lang='ch',
+
+                # Use local model directories if they exist
+                det_dir = str(_DET_MODEL_DIR) if _DET_MODEL_DIR.exists() else None
+                rec_dir = str(_REC_MODEL_DIR) if _REC_MODEL_DIR.exists() else None
+
+                device, device_kwargs = self._detect_device()
+
+                kwargs: dict = dict(
+                    lang="ch",
                     use_doc_orientation_classify=False,
                     use_doc_unwarping=False,
                     use_textline_orientation=False,
+                    device=device,
+                    text_det_limit_side_len=640,
+                    **device_kwargs,
                 )
+                if det_dir:
+                    kwargs["text_detection_model_dir"] = det_dir
+                if rec_dir:
+                    kwargs["text_recognition_model_dir"] = rec_dir
+
+                self._ocr = PaddleOCR(**kwargs)
+
                 # Detect API version: 3.x uses .predict(), 2.x uses .ocr()
-                self._use_predict_api = hasattr(self._ocr, 'predict') and callable(getattr(self._ocr, 'predict', None))
+                self._use_predict_api = hasattr(self._ocr, "predict") and callable(
+                    getattr(self._ocr, "predict", None)
+                )
                 self._initialized = True
+
                 api_ver = "3.x (.predict())" if self._use_predict_api else "2.x (.ocr())"
-                logger.info("PaddleOCR model loaded successfully (lang=ch, CPU, API=%s)", api_ver)
+                logger.info(
+                    "PaddleOCR loaded (PP-OCRv6_medium, device=%s, API=%s, local_det=%s, local_rec=%s)",
+                    device, api_ver, det_dir is not None, rec_dir is not None,
+                )
+
+                # Warm-up: run a dummy image to eliminate first-frame latency
+                self._warmup()
+
             except ImportError:
                 logger.error("PaddleOCR not installed. Run: pip install paddlepaddle paddleocr")
                 raise
             except Exception as e:
                 logger.error("Failed to initialize PaddleOCR: %s", e)
                 raise
+
+    def _warmup(self) -> None:
+        """Run a dummy image through OCR to warm up the model."""
+        if not _CV2_AVAILABLE:
+            return
+        try:
+            dummy = np.ones((100, 100, 3), dtype=np.uint8) * 255
+            dummy_rgb = cv2.cvtColor(dummy, cv2.COLOR_BGR2RGB)
+            with self._infer_lock:
+                if self._use_predict_api:
+                    for _ in self._ocr.predict(dummy_rgb):
+                        break
+                else:
+                    self._ocr.ocr(dummy_rgb, cls=True)
+            logger.info("PaddleOCR warm-up complete")
+        except Exception as e:
+            logger.warning("PaddleOCR warm-up failed (non-critical): %s", e)
 
     def read_text(
         self,
@@ -108,7 +191,6 @@ class OCRService:
             img = img[y1:y2, x1:x2]
 
         # Downscale large images to speed up OCR inference
-        # PaddleOCR on CPU is slow for high-res images; 960px width is a good balance
         h, w = img.shape[:2]
         OCR_MAX_WIDTH = 960
         scale = 1.0
@@ -123,14 +205,25 @@ class OCRService:
         img_rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
 
         try:
+            # Thread-safe inference: PaddleOCR is NOT safe for concurrent calls
+            with self._infer_lock:
+                if self._use_predict_api:
+                    # PaddleOCR 3.x API: .predict() yields dicts
+                    raw_results = []
+                    for result in self._ocr.predict(img_rgb):
+                        raw_results.append(result)
+                        break  # predict() yields per-image; we only have one
+                else:
+                    # PaddleOCR 2.x API: .ocr() returns list of pages
+                    raw_results = self._ocr.ocr(img_rgb, cls=True)
+
             text_results: list[TextResult] = []
 
             if self._use_predict_api:
-                # PaddleOCR 3.x API: .predict() yields dicts
-                for result in self._ocr.predict(img_rgb):
-                    rec_texts = result.get('rec_texts', [])
-                    rec_scores = result.get('rec_scores', [])
-                    rec_polys = result.get('rec_polys', [])
+                for result in raw_results:
+                    rec_texts = result.get("rec_texts", [])
+                    rec_scores = result.get("rec_scores", [])
+                    rec_polys = result.get("rec_polys", [])
                     for i, text in enumerate(rec_texts):
                         if not text or not text.strip():
                             continue
@@ -161,12 +254,9 @@ class OCRService:
                             text=text.strip(), x=cx, y=cy, w=bw, h=bh,
                             confidence=float(conf),
                         ))
-                    break  # predict() yields per-image; we only have one
             else:
-                # PaddleOCR 2.x API: .ocr() returns list of pages
-                ocr_result = self._ocr.ocr(img_rgb, cls=True)
-                if ocr_result and ocr_result[0]:
-                    for line in ocr_result[0]:
+                if raw_results and raw_results[0]:
+                    for line in raw_results[0]:
                         box, (text, conf) = line
                         if not text or not text.strip():
                             continue
