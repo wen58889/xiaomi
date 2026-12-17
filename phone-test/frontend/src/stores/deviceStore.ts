@@ -12,6 +12,8 @@ export interface VisionTarget {
   confidence?: number
 }
 
+export type ScreenOrientation = '竖屏' | '横屏'
+
 interface DeviceStore {
   devices: Device[]
   selectedDeviceId: number | null
@@ -20,6 +22,7 @@ interface DeviceStore {
   currentFrameSrc: string
   currentFrameBlob: Blob | null
   armLinkEnabled: boolean
+  orientation: ScreenOrientation
   setDevices: (devices: Device[]) => void
   fetchDevices: () => Promise<void>
   updateDeviceStatus: (id: number, status: DeviceStatus) => void
@@ -31,6 +34,7 @@ interface DeviceStore {
   setCurrentFrameSrc: (src: string) => void
   setCurrentFrameBlob: (blob: Blob | null) => void
   setArmLinkEnabled: (v: boolean) => void
+  setOrientation: (v: ScreenOrientation) => void
 }
 
 export const useDeviceStore = create<DeviceStore>((set, get) => ({
@@ -41,6 +45,7 @@ export const useDeviceStore = create<DeviceStore>((set, get) => ({
   currentFrameSrc: '',
   currentFrameBlob: null,
   armLinkEnabled: false,
+  orientation: '竖屏',
   setDevices: (devices) => set({ devices }),
   triggerRefresh: () => set((s) => ({ refreshTick: s.refreshTick + 1 })),
   setVisionTargets: (targets) => set({ visionTargets: targets }),
@@ -48,6 +53,7 @@ export const useDeviceStore = create<DeviceStore>((set, get) => ({
   setCurrentFrameSrc: (src) => set({ currentFrameSrc: src }),
   setCurrentFrameBlob: (blob) => set({ currentFrameBlob: blob }),
   setArmLinkEnabled: (v) => set({ armLinkEnabled: v }),
+  setOrientation: (v) => set({ orientation: v }),
   fetchDevices: async () => {
     try {
       const list = await devicesApi.list()

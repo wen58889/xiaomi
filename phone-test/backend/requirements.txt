@@ -11,7 +11,8 @@ pydantic-settings==2.5.0
 websockets==12.0
 Pillow==10.4.0
 numpy>=1.24.0
-opencv-python-headless>=4.9.0
+# 锁定单一OpenCV版本(PaddleOCR/paddlex依赖contrib，禁止与opencv-python/headless混装)
+opencv-contrib-python==4.10.0.84
 # paddlepaddle must be installed separately based on hardware:
 #   GPU (CUDA 11.8): pip install paddlepaddle-gpu==3.2.2 -f https://www.paddlepaddle.org.cn/packages/stable/cu118/
 #   CPU:             pip install paddlepaddle==3.2.2

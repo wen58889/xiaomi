@@ -22,6 +22,7 @@ export default function PhonePreview({ onCoordClick }: Props) {
   const setCurrentFrameSrc = useDeviceStore((s) => s.setCurrentFrameSrc)
   const setCurrentFrameBlob = useDeviceStore((s) => s.setCurrentFrameBlob)
   const armLinkEnabled = useDeviceStore((s) => s.armLinkEnabled)
+  const orientation = useDeviceStore((s) => s.orientation)
   const setCoordinate = useRuleStore((s) => s.setCoordinate)
   const selectedSubId = useRuleStore((s) => s.selectedSubId)
   const addLog = useLogStore((s) => s.addLog)
@@ -79,7 +80,7 @@ export default function PhonePreview({ onCoordClick }: Props) {
     const fetchOnce = async () => {
       const token = localStorage.getItem('token') || ''
       try {
-        const res = await fetch(`/api/v1/devices/${selectedDeviceId}/snapshot?t=${Date.now()}`, {
+        const res = await fetch(`/api/v1/devices/${selectedDeviceId}/snapshot?t=${Date.now()}&orientation=${orientation === '横屏' ? 'landscape' : 'portrait'}`, {
           headers: { Authorization: `Bearer ${token}` },
           signal: controller.signal,
         })
@@ -124,33 +125,31 @@ export default function PhonePreview({ onCoordClick }: Props) {
       clearTimeout(timer)
       setFetchLoading(false)
     }
-  }, [selectedDeviceId, refreshTick])
+  }, [selectedDeviceId, refreshTick, orientation])
 
-  // Calculate the rendered image dimensions & offset
-  const getImageLayout = useCallback(() => {
+  // 图尺寸随方向：竖屏 720×1280 / 横屏 1280×720（后端已按方向出图，前端无需再旋转）
+  const getFit = useCallback(() => {
     const cw = previewSize.width
     const ch = previewSize.height
     if (!cw || !ch) return null
-    const imgAspect = 720 / 1280
-    const containerAspect = cw / ch
-    const drawWidth = containerAspect > imgAspect ? ch * imgAspect : cw
-    const drawHeight = containerAspect > imgAspect ? ch : cw / imgAspect
-    const offsetLeft = (cw - drawWidth) / 2
-    const offsetTop = (ch - drawHeight) / 2
-    return { drawWidth, drawHeight, offsetLeft, offsetTop }
-  }, [previewSize])
+    const imgW = orientation === '横屏' ? 1280 : 720
+    const imgH = orientation === '横屏' ? 720 : 1280
+    const scale = Math.min(cw / imgW, ch / imgH)
+    return { scale, imgW, imgH }
+  }, [previewSize, orientation])
 
-  // Convert screen click to image pixel coordinates
+  // 屏幕点击 → 当前方向图像像素坐标
   const screenToPixel = useCallback((clientX: number, clientY: number) => {
-    const img = imgRef.current
-    if (!img) return null
-    const rect = img.getBoundingClientRect()
-    const scaleX = 720 / rect.width
-    const scaleY = 1280 / rect.height
-    const px = Math.round((clientX - rect.left) * scaleX)
-    const py = Math.round((clientY - rect.top) * scaleY)
-    return { x: Math.max(0, Math.min(720, px)), y: Math.max(0, Math.min(1280, py)) }
-  }, [])
+    const el = previewRef.current
+    const fit = getFit()
+    if (!el || !fit) return null
+    const rect = el.getBoundingClientRect()
+    const dx = clientX - rect.left - rect.width / 2
+    const dy = clientY - rect.top - rect.height / 2
+    const px = Math.round(fit.imgW / 2 + dx / fit.scale)
+    const py = Math.round(fit.imgH / 2 + dy / fit.scale)
+    return { x: Math.max(0, Math.min(fit.imgW, px)), y: Math.max(0, Math.min(fit.imgH, py)) }
+  }, [getFit])
 
   // --- Mouse interaction: short click = coordinate, long-press drag = crop ---
   const handleMouseDown = useCallback((e: React.MouseEvent) => {
@@ -268,26 +267,16 @@ export default function PhonePreview({ onCoordClick }: Props) {
     setCropRegion(null)
   }
 
-  // Render crop selection rectangle
+  // 裁剪选择框（舞台 720×1280 逻辑坐标，1:1）
   const renderCropRect = () => {
     if (!cropStart || !cropEnd) return null
-    const layout = getImageLayout()
-    if (!layout) return null
-    const { drawWidth, drawHeight, offsetLeft, offsetTop } = layout
-
     const x1 = Math.min(cropStart.x, cropEnd.x)
     const y1 = Math.min(cropStart.y, cropEnd.y)
     const x2 = Math.max(cropStart.x, cropEnd.x)
     const y2 = Math.max(cropStart.y, cropEnd.y)
-
-    const left = offsetLeft + (x1 / 720) * drawWidth
-    const top = offsetTop + (y1 / 1280) * drawHeight
-    const width = ((x2 - x1) / 720) * drawWidth
-    const height = ((y2 - y1) / 1280) * drawHeight
-
     return (
       <Box sx={{
-        position: 'absolute', left, top, width, height,
+        position: 'absolute', left: x1, top: y1, width: x2 - x1, height: y2 - y1,
         border: '2px dashed #ff9100',
         bgcolor: 'rgba(255,145,0,0.1)',
         pointerEvents: 'none',
@@ -322,68 +311,76 @@ export default function PhonePreview({ onCoordClick }: Props) {
         }}
       >
         {imgSrc ? (
-          <>
-            <img
-              ref={imgRef}
-              src={imgSrc}
-              alt="手机画面"
-              draggable={false}
-              style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', userSelect: 'none', pointerEvents: 'none' }}
-              onError={() => setImgSrc('')}
-            />
-            {/* Green rectangle overlays for match results */}
-            {(() => {
-              const layout = getImageLayout()
-              if (!layout) return null
-              const { drawWidth, drawHeight, offsetLeft, offsetTop } = layout
-
-              return visionTargets.map((t, idx) => {
-                // (x, y) = center coords in 720×1280 space, (w, h) = box size
-                const left = offsetLeft + ((t.x - t.w / 2) / 720) * drawWidth
-                const top = offsetTop + ((t.y - t.h / 2) / 1280) * drawHeight
-                const width = (t.w / 720) * drawWidth
-                const height = (t.h / 1280) * drawHeight
-                return (
-                  <Box
-                    key={`${t.label}-${idx}`}
-                    sx={{
-                      position: 'absolute',
-                      left,
-                      top,
-                      width,
-                      height,
-                      border: '2px solid #00ff00',
-                      pointerEvents: 'none',
-                      zIndex: 5,
-                    }}
-                  >
+          (() => {
+            const fit = getFit()
+            if (!fit) return null
+            const { scale, imgW, imgH } = fit
+            return (
+              <Box
+                sx={{
+                  position: 'absolute',
+                  left: '50%',
+                  top: '50%',
+                  width: imgW,
+                  height: imgH,
+                  transformOrigin: 'center center',
+                  transform: `translate(-50%, -50%) scale(${scale})`,
+                }}
+              >
+                <img
+                  ref={imgRef}
+                  src={imgSrc}
+                  alt="手机画面"
+                  draggable={false}
+                  style={{ width: imgW, height: imgH, display: 'block', userSelect: 'none', pointerEvents: 'none' }}
+                  onError={() => setImgSrc('')}
+                />
+                {/* Green rectangle overlays (720×1280 逻辑坐标) */}
+                {visionTargets.map((t, idx) => {
+                  const left = t.x - t.w / 2
+                  const top = t.y - t.h / 2
+                  return (
                     <Box
+                      key={`${t.label}-${idx}`}
                       sx={{
                         position: 'absolute',
-                        left: 0,
-                        top: -16,
-                        px: 0.4,
-                        py: 0.1,
-                        fontSize: 9,
-                        lineHeight: 1.2,
-                        color: '#000',
-                        bgcolor: '#00ff00',
-                        whiteSpace: 'nowrap',
-                        maxWidth: 120,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        fontWeight: 'bold',
+                        left,
+                        top,
+                        width: t.w,
+                        height: t.h,
+                        border: '2px solid #00ff00',
+                        pointerEvents: 'none',
+                        zIndex: 5,
                       }}
                     >
-                      {t.label}
+                      <Box
+                        sx={{
+                          position: 'absolute',
+                          left: 0,
+                          top: -16,
+                          px: 0.4,
+                          py: 0.1,
+                          fontSize: 9,
+                          lineHeight: 1.2,
+                          color: '#000',
+                          bgcolor: '#00ff00',
+                          whiteSpace: 'nowrap',
+                          maxWidth: 120,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          fontWeight: 'bold',
+                        }}
+                      >
+                        {t.label}
+                      </Box>
                     </Box>
-                  </Box>
-                )
-              })
-            })()}
-            {/* Crop selection rectangle */}
-            {renderCropRect()}
-          </>
+                  )
+                })}
+                {/* Crop selection rectangle */}
+                {renderCropRect()}
+              </Box>
+            )
+          })()
         ) : (
           <Typography color="text.secondary" sx={{ py: 8 }}>
             {!selectedDeviceId ? '请先选择设备' : fetchLoading ? '正在获取画面...' : '暂无画面'}

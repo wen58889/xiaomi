@@ -40,6 +40,8 @@ export default function DeviceControls({ onOpenMatchDialog }: Props) {
   const clearVisionTargets = useDeviceStore((s) => s.clearVisionTargets)
   const armLinkEnabled = useDeviceStore((s) => s.armLinkEnabled)
   const setArmLinkEnabled = useDeviceStore((s) => s.setArmLinkEnabled)
+  const orientation = useDeviceStore((s) => s.orientation)
+  const setOrientation = useDeviceStore((s) => s.setOrientation)
   const addLog = useLogStore((s) => s.addLog)
 
   const agentRunning = useAgentStore((s) => s.running)
@@ -56,7 +58,7 @@ export default function DeviceControls({ onOpenMatchDialog }: Props) {
 
   const [ttsText, setTtsText] = useState('')
   const [agentTask, setAgentTask] = useState('')
-  const [orientation, setOrientation] = useState('竖屏')
+
   const [loading, setLoading] = useState<string | null>(null)
   const [agentPanelOpen, setAgentPanelOpen] = useState(false)
 
@@ -149,7 +151,7 @@ export default function DeviceControls({ onOpenMatchDialog }: Props) {
     if (!selectedDeviceId) { addLog('请先选择设备', 'warn'); return }
     addLog('识图: OpenCV模板匹配识别中...', 'info')
     try {
-      const res = await visionApi.inspect(selectedDeviceId, 'detect_targets', { app: '_common' }) as any
+      const res = await visionApi.inspect(selectedDeviceId, 'detect_targets', { app: '_common', orientation: orientation === '横屏' ? 'landscape' : 'portrait' }) as any
       const targets = (res.result || []) as Array<{
         label: string; x: number; y: number; w: number; h: number; kind?: string; confidence?: number
       }>
@@ -170,7 +172,7 @@ export default function DeviceControls({ onOpenMatchDialog }: Props) {
   const handleOCR = withLoad('vision_ocr', async () => {
     if (!selectedDeviceId) { addLog('请先选择设备', 'warn'); return }
     addLog('识字: PaddleOCR识别中...', 'info')
-    const res = await visionApi.inspect(selectedDeviceId, 'read_text') as any
+    const res = await visionApi.inspect(selectedDeviceId, 'read_text', { orientation: orientation === '横屏' ? 'landscape' : 'portrait' }) as any
     const texts = res.result as Array<{ text: string; x: number; y: number; w: number; h: number; confidence: number }>
     if (!texts || texts.length === 0) {
       addLog('识字: 未找到文字', 'warn')
@@ -264,7 +266,7 @@ export default function DeviceControls({ onOpenMatchDialog }: Props) {
         <Select
           size="small"
           value={orientation}
-          onChange={(e) => setOrientation(e.target.value)}
+          onChange={(e) => setOrientation(e.target.value as '竖屏' | '横屏')}
           sx={{ height: 30, minWidth: 70, fontSize: 13 }}
         >
           <MenuItem value="竖屏">竖屏</MenuItem>

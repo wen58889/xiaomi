@@ -11,7 +11,7 @@ from app.services.device_manager import device_manager
 from app.services.moonraker_client import close_shared_session
 from app.services.ssh_tool import get_ssh_tool
 from app.vision.ocr_service import ocr_service
-from app.api import devices, tasks, templates, calibration, emergency, ws, auth, vision_test, settings_api, tts_api, agent_api
+from app.api import devices, tasks, templates, calibration, emergency, ws, auth, vision_test, settings_api, tts_api, agent_api, alerts
 from app.api import templates_icons
 
 logging.basicConfig(
@@ -28,15 +28,20 @@ async def lifespan(app: FastAPI):
     await device_manager.init_devices()
     await device_manager.start_heartbeat()
 
-    # Preload PaddleOCR model in a thread to avoid blocking the event loop
-    try:
-        loop = asyncio.get_event_loop()
-        await loop.run_in_executor(None, ocr_service._ensure_loaded)
-        logging.getLogger(__name__).info("PaddleOCR model preloaded")
-    except Exception as e:
-        logging.getLogger(__name__).warning("PaddleOCR preload skipped: %s", e)
+    # 后台异步预加载 PaddleOCR（不阻塞启动，服务秒级可用；加载完成前 OCR 首次调用会等初始化锁）
+    async def _preload_ocr() -> None:
+        try:
+            loop = asyncio.get_event_loop()
+            await loop.run_in_executor(None, ocr_service._ensure_loaded)
+            logging.getLogger(__name__).info("PaddleOCR model preloaded (background)")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logging.getLogger(__name__).warning("PaddleOCR preload skipped: %s", e)
 
-    logging.getLogger(__name__).info("Server started")
+    app.state.ocr_preload_task = asyncio.create_task(_preload_ocr())
+
+    logging.getLogger(__name__).info("Server started (OCR preloading in background)")
     yield
     # Shutdown
     await device_manager.stop_heartbeat()
@@ -72,6 +77,7 @@ app.include_router(vision_test.router)
 app.include_router(settings_api.router)
 app.include_router(tts_api.router)
 app.include_router(agent_api.router)
+app.include_router(alerts.router)
 
 os.makedirs("static/tts", exist_ok=True)
 app.mount("/static", StaticFiles(directory="static"), name="static")

@@ -126,7 +126,6 @@ class TemplateMatchAdapter(VisionAdapter):
         if ocr_keywords:
             loop = asyncio.get_event_loop()
             texts = await loop.run_in_executor(_vision_executor,
-                None,
                 partial(self._ocr.read_text, screenshot),
             )
             all_text = " ".join(t.text for t in texts).lower()
@@ -192,7 +191,6 @@ class TemplateMatchAdapter(VisionAdapter):
 
             fpath = os.path.join(anomaly_dir, fname)
             result = await loop.run_in_executor(_vision_executor,
-                None,
                 partial(self._matcher.match_best, screenshot, fpath, 0.80),
             )
             if result:
@@ -214,7 +212,6 @@ class TemplateMatchAdapter(VisionAdapter):
             app_dir = self._app_template_dir(app_name)
             if os.path.isdir(app_dir):
                 matches = await loop.run_in_executor(_vision_executor,
-                    None,
                     partial(self._matcher.match_all_templates, screenshot, app_dir, threshold),
                 )
                 for m in matches:
@@ -229,7 +226,6 @@ class TemplateMatchAdapter(VisionAdapter):
         common_dir = os.path.join(self._icons_dir, "_common")
         if os.path.isdir(common_dir):
             matches = await loop.run_in_executor(_vision_executor,
-                None,
                 partial(self._matcher.match_all_templates, screenshot, common_dir, threshold),
             )
             for m in matches:

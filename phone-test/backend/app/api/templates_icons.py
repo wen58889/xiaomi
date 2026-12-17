@@ -65,8 +65,8 @@ async def list_icons(_=Depends(verify_token)) -> dict[str, Any]:
 
 
 @router.get("/{app_name}/{icon_name}")
-async def get_icon(app_name: str, icon_name: str, _=Depends(verify_token)):
-    """Return the template image file."""
+async def get_icon(app_name: str, icon_name: str):
+    """Return the template image file. (No auth: <img> tags cannot send Bearer token.)"""
     base = _icons_dir()
     fpath = os.path.join(base, app_name, icon_name)
     if not os.path.isfile(fpath):

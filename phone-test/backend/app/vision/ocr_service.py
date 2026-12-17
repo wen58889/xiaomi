@@ -131,8 +131,9 @@ class OCRService:
                     device, api_ver, det_dir is not None, rec_dir is not None,
                 )
 
-                # Warm-up: run a dummy image to eliminate first-frame latency
-                self._warmup()
+                # Warm-up 已禁用：低显存机器(4GB且桌面占用高)上 GPU 预热推理可能 hang，
+                # 首次真实 OCR 略慢但不会阻塞启动与预加载完成。
+                # self._warmup()
 
             except ImportError:
                 logger.error("PaddleOCR not installed. Run: pip install paddlepaddle paddleocr")

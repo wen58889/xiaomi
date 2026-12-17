@@ -109,18 +109,26 @@ async def _fetch_snapshot_service(device_ip: str) -> bytes | None:
         return None
 
 
-def _process_image(data: bytes, device_ip: str) -> bytes:
-    """解码校验并旋转 90° 顺时针（摄像头横装，手机竖向）。用 OpenCV 加速。"""
+def _process_image(data: bytes, device_ip: str, orientation: str = "portrait") -> bytes:
+    """解码校验并按方向处理，用 OpenCV 加速。
+
+    - portrait(竖屏): 摄像头横装 1280x720 → 顺时针旋转 90° → 720x1280
+    - landscape(横屏): 保持原始 1280x720（手机横屏，画面正立，OCR/识图更准）
+    """
     try:
         arr = np.frombuffer(data, dtype=np.uint8)
         img = cv2.imdecode(arr, cv2.IMREAD_COLOR)  # BGR
         if img is None:
             raise ValueError("imdecode returned None")
         h, w = img.shape[:2]
-        if w == EXPECTED_WIDTH and h == EXPECTED_HEIGHT:
-            img = cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)   # 顺时针 90°（摄像头横装，手机竖向）
+        if orientation == "landscape":
+            if w != EXPECTED_WIDTH or h != EXPECTED_HEIGHT:
+                logger.warning("Screenshot %s unexpected size (landscape): %dx%d", device_ip, w, h)
         else:
-            logger.warning("Screenshot %s unexpected size: %dx%d", device_ip, w, h)
+            if w == EXPECTED_WIDTH and h == EXPECTED_HEIGHT:
+                img = cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE)   # 顺时针 90°（摄像头横装，手机竖向）
+            else:
+                logger.warning("Screenshot %s unexpected size: %dx%d", device_ip, w, h)
         ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 92])
         if not ok:
             raise ValueError("imencode failed")
@@ -129,12 +137,12 @@ def _process_image(data: bytes, device_ip: str) -> bytes:
         raise ScreenshotError(f"Invalid image from {device_ip}: {e}") from e
 
 
-async def capture_screenshot(device_ip: str) -> bytes:
+async def capture_screenshot(device_ip: str, orientation: str = "portrait") -> bytes:
     # 1) 优先 n1_capture_service:8081 快照（3~21ms，无 ffmpeg 冷启动）
     snap = await _fetch_snapshot_service(device_ip)
     if snap:
         logger.info("[%s] Screenshot via n1_capture:8081, %d bytes", device_ip, len(snap))
-        return _process_image(snap, device_ip)
+        return _process_image(snap, device_ip, orientation)
 
     # 2) 回退 go2rtc frame.jpeg
     settings = get_settings()
@@ -184,7 +192,7 @@ async def capture_screenshot(device_ip: str) -> bytes:
                 await asyncio.sleep(RETRY_DELAY)
             continue
 
-        return _process_image(data, device_ip)
+        return _process_image(data, device_ip, orientation)
 
     raise ScreenshotError(
         f"go2rtc {device_ip} failed after {MAX_RETRIES} retries"

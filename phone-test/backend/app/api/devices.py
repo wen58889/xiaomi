@@ -242,7 +242,8 @@ async def vision_action(
     if not dev:
         raise HTTPException(404, "Device not found")
     try:
-        screenshot = await capture_screenshot(dev.ip)
+        orientation = str(req.params.get("orientation", "portrait"))
+        screenshot = await capture_screenshot(dev.ip, orientation)
     except ScreenshotError as e:
         raise HTTPException(502, str(e))
 
@@ -446,16 +447,17 @@ async def tap_pixel(
 @router.get("/{device_id}/snapshot")
 async def snapshot_device(
     device_id: int,
+    orientation: str = "portrait",
     db: AsyncSession = Depends(get_db),
     _=Depends(verify_token),
 ):
-    """按需从 N1 拍一张照片并返回，无视频流"""
+    """按需从 N1 拍一张照片并返回，无视频流（orientation: portrait/landscape）"""
     result = await db.execute(select(Device).where(Device.id == device_id))
     dev = result.scalar_one_or_none()
     if not dev:
         raise HTTPException(404, "Device not found")
     try:
-        data = await capture_screenshot(dev.ip)
+        data = await capture_screenshot(dev.ip, orientation)
         from fastapi.responses import Response
         return Response(content=data, media_type="image/jpeg",
                         headers={"Cache-Control": "no-cache"})
